@@ -6,24 +6,11 @@ from unittest.mock import Mock
 from AIMoocMain.export_zjy2 import Zjy2ExportHandler
 from AIMoocMain.zjy2_api import (
     Zjy2Api,
-    delete_zjy2_cookie,
     has_submitted_record,
-    load_zjy2_cookie,
-    save_zjy2_cookie,
 )
 
 
 class Zjy2ApiTests(unittest.TestCase):
-    def test_cookie_credential_round_trip(self):
-        with tempfile.TemporaryDirectory() as directory:
-            with unittest.mock.patch.dict("os.environ", {"LOCALAPPDATA": directory}):
-                save_zjy2_cookie("Token=sample-only")
-                credential_path = Path(directory) / "mooc-work-answer" / "zjy2-cookie.dpapi"
-                self.assertNotIn(b"sample-only", credential_path.read_bytes())
-                self.assertEqual(load_zjy2_cookie(), "Token=sample-only")
-                delete_zjy2_cookie()
-                self.assertIsNone(load_zjy2_cookie())
-
     def test_cookie_token_is_sent_as_bearer_auth(self):
         api = Zjy2Api("token=other; Token=case-sensitive-value; Admin-Expires-In=10")
         self.assertEqual(api.session.headers["Cookie"], "token=other; Token=case-sensitive-value; Admin-Expires-In=10")

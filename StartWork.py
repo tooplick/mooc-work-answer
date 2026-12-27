@@ -719,27 +719,23 @@ def handle_export_questions(version: int):
 
 
 def handle_zjy2_export_questions():
-    """Export school-course assignments/exams with the shared MOOC/AI browser cookie."""
+    """Export school-course assignments/exams with a user-provided browser cookie."""
     from getpass import getpass
     from AIMoocMain.export_zjy2 import Zjy2ExportHandler
-    from AIMoocMain.zjy2_api import Zjy2Api, load_zjy2_cookie, save_zjy2_cookie
+    from AIMoocMain.zjy2_api import Zjy2Api
 
-    cookie = load_zjy2_cookie()
     while True:
-        if not cookie:
-            cookie = getpass("粘贴已登录 zjy2 页面完整 Cookie（输入不回显）: ").strip()
+        cookie = getpass("粘贴已登录 zjy2 页面完整 Cookie（输入不回显）: ").strip()
         if not cookie:
             raise ValueError("没有提供 zjy2 Cookie，已取消导出")
         client = Zjy2Api(cookie)
         try:
             courses_payload = client.my_course_list_all()
-            save_zjy2_cookie(cookie)
             break
         except RuntimeError as error:
             if "未接受 Cookie 中的 Token" not in str(error):
                 raise
-            cookie = ""
-            logger.warning("保存的 zjy2 Cookie 已失效，请重新输入当前登录页面的完整 Cookie。")
+            logger.warning("zjy2 Cookie 已失效或未被接受，请重新输入当前登录页面的完整 Cookie。")
     courses = courses_payload.get("rows", [])
     if not courses:
         raise RuntimeError("未获取到校内课程；请确认 Cookie 有效且账号已加入课程")
@@ -901,9 +897,5 @@ if __name__ == '__main__':
         import json
         from base.package_check import run_package_check
         print(json.dumps(run_package_check(APP_VERSION)))
-    elif '--forget-zjy2-cookie' in sys.argv[1:]:
-        from AIMoocMain.zjy2_api import delete_zjy2_cookie
-        delete_zjy2_cookie()
-        print('已清除本机保存的 zjy2 Cookie。')
     else:
         sys.exit(main())
