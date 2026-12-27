@@ -682,6 +682,10 @@ def parse_question(raw: Dict[str, Any], index: int, from_record: bool = False) -
     # 选项里已标记正确答案时，汇总到 std_answer
     if not std_answer and options:
         std_answer = _answer_from_options(options, judgement)
+    if std_answer and options and choice:
+        labels = {x.strip().upper() for x in std_answer.split(",") if x.strip()}
+        for option in options:
+            option["is_answer"] = option.get("label") in labels
 
     question_id = _first(raw, "id", "questionId", "quesId", "tmid", "problemId", default=None)
     score = _first(raw, "score", "questionScore", "scoreValue", "fullScore", default=None)
