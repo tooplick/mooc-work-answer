@@ -69,7 +69,8 @@ MAX_LOGIN_ATTEMPTS = 3
 # 版本选项
 VERSION_OPTIONS = {
     0: "常规 MOOC / AI 优课",
-    1: "资源库"
+    1: "资源库",
+    2: "校内课程（zjy2.icve.com.cn）",
 }
 
 # 功能选项
@@ -278,7 +279,9 @@ def get_course_selection(course_rows: list) -> list:
     for idx, course in enumerate(course_rows, start=1):
         name = course.get("courseName", "未知课程")
         info = course.get("courseInfoName", "")
-        logger.info(f'  {idx}. {name}' + (f'（{info}）' if info else ''))
+        progress = course.get("studySpeed")
+        progress_text = f'（学习进度 {progress}%）' if progress is not None else ''
+        logger.info(f'  {idx}. {name}' + (f'（{info}）' if info else '') + progress_text)
     logger.info('=' * BORDER_WIDTH)
     logger.info(f'* 共 {len(course_rows)} 门课程，输入 all 导出全部')
 
@@ -642,8 +645,11 @@ def handle_study_time(version: int):
 
 def handle_export_questions(version: int):
     """导出题目（作业/测验/考试，含正确答案）"""
+    if version == 2:
+        handle_zjy2_export_questions()
+        return
     if version != 0:
-        logger.error("❌ 题目导出目前仅支持「常规 MOOC / AI 优课」，请重新选择版本 0")
+        logger.error("❌ 题目导出目前支持「常规 MOOC / AI 优课」和「校内课程」")
         return
 
     # 复用同一 client：登录 → 拉课程 → 选择 → 传给导出器（避免二次 OAuth）
@@ -711,6 +717,127 @@ def handle_export_questions(version: int):
     if not exporter.success:
         raise RuntimeError("题目导出存在失败项，请根据上方接口或文件错误重试")
 
+
+def handle_zjy2_export_questions():
+    """Export school-course assignments/exams with the shared MOOC/AI browser cookie."""
+    from getpass import getpass
+    from AIMoocMain.export_zjy2 import Zjy2ExportHandler
+    from AIMoocMain.zjy2_api import Zjy2Api, load_zjy2_cookie, save_zjy2_cookie
+
+    cookie = load_zjy2_cookie()
+    while True:
+        if not cookie:
+            cookie = getpass("粘贴已登录 zjy2 页面完整 Cookie（输入不回显）: ").strip()
+        if not cookie:
+            raise ValueError("没有提供 zjy2 Cookie，已取消导出")
+        client = Zjy2Api(cookie)
+        try:
+            courses_payload = client.my_course_list_all()
+            save_zjy2_cookie(cookie)
+            break
+        except RuntimeError as error:
+            if "未接受 Cookie 中的 Token" not in str(error):
+                raise
+            cookie = ""
+            logger.warning("保存的 zjy2 Cookie 已失效，请重新输入当前登录页面的完整 Cookie。")
+    courses = courses_payload.get("rows", [])
+    if not courses:
+        raise RuntimeError("未获取到校内课程；请确认 Cookie 有效且账号已加入课程")
+
+    logger.info("获取到 %s 门校内课程", len(courses))
+    while True:
+        selected_courses = get_course_selection(courses)
+        if not selected_courses:
+            logger.warning("未选择课程，已取消导出")
+            return
+        selected_tasks = []
+        for course in selected_courses:
+            course_name = course.get("courseName") or "未知课程"
+            course_tasks = []
+            for category_id in (1, 2):
+                response = client.task_list_all(course, category_id)
+                if isinstance(response, dict) and response.get("code") not in (None, 200, "200"):
+                    raise RuntimeError(f"获取 {course_name} 的作业/考试失败：{response.get('msg', response.get('code'))}")
+                from AIMoocMain.export_questions import extract_list
+                for task in Zjy2ExportHandler.tasks_with_submission_status(client, extract_list(response)):
+                    task = dict(task)
+                    task["_category_id"] = category_id
+                    task["_course"] = course
+                    course_tasks.append(task)
+            if not course_tasks:
+                logger.info("课程 %s 在当前范围内没有作业/考试", course_name)
+                continue
+            print_section_header(f"{course_name} - 作业/考试", "可输入编号、多选或 all")
+            for index, task in enumerate(course_tasks, start=1):
+                category = "作业" if task["_category_id"] == 1 else "考试"
+                status = "已交卷" if task.get("_submitted") else "未交卷"
+                name = task.get("name") or task.get("examName") or task.get("id") or "未命名"
+                logger.info("  %s. [%s][%s] %s", index, category, status, name)
+            picked = get_number_selection(len(course_tasks), "请选择要导出的作业/考试编号")
+            for index in picked:
+                task = course_tasks[index - 1]
+                selected_tasks.append(task)
+        if not selected_tasks:
+            logger.warning("没有选择作业/考试")
+        else:
+            include_unsubmitted = False
+            if any(not task.get("_submitted") for task in selected_tasks):
+                include_unsubmitted = get_user_choice(
+                    "包含未交卷作业/考试（读取试卷可能开始答题计时）", default="n"
+                )
+            if not include_unsubmitted:
+                submitted_tasks = [task for task in selected_tasks if task.get("_submitted")]
+            else:
+                submitted_tasks = selected_tasks
+            if not submitted_tasks:
+                logger.info("所选作业/考试均未交卷，已跳过导出")
+                if not get_user_choice("是否继续导出其他课程", default="n"):
+                    break
+                continue
+            export_format = get_export_format_choice()
+            exporter = Zjy2ExportHandler(
+                client=client,
+                courses=selected_courses,
+                category_ids=[1, 2],
+                output_dir="tiku",
+                export_format=export_format,
+                include_unsubmitted=include_unsubmitted,
+                selected_tasks=submitted_tasks,
+            )
+            if not exporter.success:
+                raise RuntimeError("校内课程导出存在失败项，请检查上方提示")
+        if not get_user_choice("是否继续导出其他课程", default="n"):
+            break
+
+
+def get_number_selection(count: int, prompt: str) -> list:
+    """Read one or more 1-based item numbers, or all."""
+    while True:
+        raw = input(f"* {prompt} [1-{count}] / all / 1,3 / 1-3: ").strip().lower()
+        if raw in ("all", "a", "*", "全部"):
+            return list(range(1, count + 1))
+        picked = []
+        valid = True
+        for part in re.split(r"[,，;；\s]+", raw):
+            if not part:
+                continue
+            if "-" in part:
+                left, right = part.split("-", 1)
+                if not left.isdigit() or not right.isdigit():
+                    valid = False
+                    break
+                start, end = sorted((int(left), int(right)))
+                picked.extend(range(start, end + 1))
+            elif part.isdigit():
+                picked.append(int(part))
+            else:
+                valid = False
+                break
+        picked = list(dict.fromkeys(index for index in picked if 1 <= index <= count))
+        if valid and picked:
+            return picked
+        logger.warning("请输入有效编号，例如 1、1,3、1-3 或 all。")
+
 def print_exit_message(completed: bool = False):
     """打印退出信息"""
     status = "✅ 程序运行完成" if completed else "ℹ️ 程序已停止，请查看上方提示"
@@ -774,5 +901,9 @@ if __name__ == '__main__':
         import json
         from base.package_check import run_package_check
         print(json.dumps(run_package_check(APP_VERSION)))
+    elif '--forget-zjy2-cookie' in sys.argv[1:]:
+        from AIMoocMain.zjy2_api import delete_zjy2_cookie
+        delete_zjy2_cookie()
+        print('已清除本机保存的 zjy2 Cookie。')
     else:
         sys.exit(main())
